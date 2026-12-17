@@ -12,6 +12,6 @@ Only the current tip of the `main` branch receives security updates.
 
 Do not post SQL privilege-escalation paths (for example, `search_path` hijacking or public execute exposure on `SECURITY DEFINER` routines), RLS tenant isolation bypasses, or claim-verification bugs in public issues.
 
-Submit private reports via GitHub Private Vulnerability Reporting or to `security@kalopsia.me` with PostgreSQL version, schema snippet, and reproduction steps.
+Submit private reports via GitHub Private Vulnerability Reporting, `frds3445@gmail.com`, or `security@kalopsia.me` with PostgreSQL version, schema snippet, and reproduction steps.
 
 Initial acknowledgement occurs within 72 hours, and validated fixes are released with regression tests before public disclosure.
