@@ -1,27 +1,28 @@
-# Architecture Overview (`pg-bidirectional-jwt-sync`)
+# Architecture: pg-bidirectional-jwt-sync
 
-## Data Model & Trigger Cycle (C4 Level 2)
+Application authorization updates occur inside ACID PostgreSQL transactions, while read-heavy Edge routes verify stateless JWT projections without querying Postgres on every request.
 
-```mermaid
-erDiagram
-  ORGANIZATIONS ||--o{ TENANT_MEMBERSHIPS : "scopes"
-  ORGANIZATIONS ||--o{ TENANT_LEDGER_EVENTS : "isolates"
-  TENANT_MEMBERSHIPS }o--|| AUTH_USERS : "projects raw_app_meta_data"
+```
+[Domain Membership Mutation]
+          |
+          v
+  +-------------------------------+
+  | PostgreSQL AFTER Trigger      |  SECURITY DEFINER, search_path = '',
+  | sync_member_to_auth_metadata  |  pg_trigger_depth() guard prevents loops
+  +-------------------------------+
+          | updates claims_rev + raw_app_meta_data
+          v
+  +-------------------------------+
+  | auth.users -> Issued JWT      |  Compact tenant_id, bitmask, and claims_rev
+  +-------------------------------+
+          |
+          v
+  +-------------------------------+
+  | Edge Claim Verifier           |  claims-verifier.ts: validates bitmask,
+  |                               |  Object.hasOwn roles, and revision parity
+  +-------------------------------+
 ```
 
-## Latency & Consistency Trade-Offs
+## Trigger Hardening Rules
 
-| Authorization Strategy | Edge Latency per Request | Drift Risk | Revocation Propagation |
-| :--- | :--- | :--- | :--- |
-| Per-request PostgreSQL lookup | 15 to 120 ms (region dependent) | Zero | Immediate |
-| Unsynced JWT `app_metadata` | < 0.05 ms | High (stale overrides) | Next token refresh |
-| Bidirectional DB Triggers + `claims_rev` | **< 0.05 ms** | **Zero (SSOT enforced)** | Immediate for RLS + monotonic `claims_rev` at Edge |
-
-## PostgreSQL Security Invariants
-
-1. **Fixed `search_path` on `SECURITY DEFINER` Functions:**
-   Every trigger function pins `SET search_path = app, auth, pg_temp` to neutralize search-path object shadowing attacks.
-2. **Recursion Loop Prevention:**
-   Both `trg_sync_membership_claims_to_auth` and `trg_reconcile_auth_metadata_guard` short-circuit whenever `pg_trigger_depth() > 1`, guaranteeing deterministic termination when both directions execute in the same transaction.
-3. **`FORCE ROW LEVEL SECURITY`:**
-   Even table owners running under non-superuser service roles remain constrained by `app.jwt_has_tenant_access(organization_id)` during tenant queries.
+Every `SECURITY DEFINER` function fixes `SET search_path = ''`, schema-qualifies all table references (`public.*`, `auth.*`), and revokes execute permission from `PUBLIC` so unprivileged SQL callers cannot invoke trigger handlers out of context.
