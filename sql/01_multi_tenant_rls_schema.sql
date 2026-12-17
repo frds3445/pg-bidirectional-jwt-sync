@@ -64,7 +64,7 @@ CREATE POLICY organizations_tenant_isolation ON app.organizations
 CREATE POLICY memberships_self_or_tenant_admin ON app.tenant_memberships
   FOR SELECT
   USING (
-    user_id = (app.current_jwt_claims() ->> 'sub')::uuid
+    user_id = NULLIF(app.current_jwt_claims() ->> 'sub', '')::uuid
     OR app.jwt_has_tenant_access(organization_id)
   );
 

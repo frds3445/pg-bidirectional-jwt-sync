@@ -40,51 +40,78 @@ const ROLE_IMPLICIT_MASKS: Record<TenantRole, number> = {
   viewer: 0b0000_0001,
 };
 
+function isValidPermissionBitmask(bitmask: number): boolean {
+  return Number.isSafeInteger(bitmask) && bitmask > 0;
+}
+
 function hasPermissionBit(grant: TenantClaimGrant, requiredMaskBit: number): boolean {
-  const effectiveMask = grant.mask | ROLE_IMPLICIT_MASKS[grant.role];
+  const implicitMask = Object.hasOwn(ROLE_IMPLICIT_MASKS, grant.role)
+    ? ROLE_IMPLICIT_MASKS[grant.role]
+    : 0;
+  const effectiveMask = grant.mask | implicitMask;
   return (effectiveMask & requiredMaskBit) === requiredMaskBit;
 }
 
 function isTokenUnexpired(claims: StatelessEdgeJwtClaims, nowEpochSec?: number): boolean {
   const now = nowEpochSec ?? Math.floor(Date.now() / 1000);
-  return typeof claims.exp === "number" && claims.exp >= now;
+  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp)) {
+    return false;
+  }
+  return claims.exp >= now;
+}
+
+function denyDecision(
+  reason: string,
+  meta: { role: TenantRole | null; claimRevision: number } = { role: null, claimRevision: 0 },
+): TenantAuthorizationDecision {
+  return { authorized: false, reason, role: meta.role, claimRevision: meta.claimRevision };
+}
+
+function validateGrantForAction(
+  input: AuthorizeTenantActionInput,
+  grant: TenantClaimGrant | undefined,
+): TenantAuthorizationDecision | null {
+  if (!grant) {
+    return denyDecision("Tenant scope absent in JWT");
+  }
+  if (!Object.hasOwn(ROLE_IMPLICIT_MASKS, grant.role)) {
+    return denyDecision("Unrecognized tenant role in JWT claim", { role: null, claimRevision: grant.rev });
+  }
+  const minRev = input.minClaimRevision ?? 1;
+  if (grant.rev < minRev) {
+    return denyDecision(`Stale claim revision ${grant.rev} < required ${minRev}`, {
+      role: grant.role,
+      claimRevision: grant.rev,
+    });
+  }
+  if (!hasPermissionBit(grant, input.requiredMaskBit)) {
+    return denyDecision(`Role '${grant.role}' lacks permission bit ${input.requiredMaskBit}`, {
+      role: grant.role,
+      claimRevision: grant.rev,
+    });
+  }
+  return null;
 }
 
 export function authorizeTenantAction(
   input: AuthorizeTenantActionInput,
 ): TenantAuthorizationDecision {
+  if (!isValidPermissionBitmask(input.requiredMaskBit)) {
+    return denyDecision("Invalid non-positive permission bitmask");
+  }
   if (!isTokenUnexpired(input.claims, input.nowEpochSec)) {
-    return { authorized: false, reason: "Expired JWT session token", role: null, claimRevision: 0 };
+    return denyDecision("Expired JWT session token");
   }
 
   const grant = input.claims.app_metadata?.tenants?.[input.organizationId];
-  if (!grant) {
-    return { authorized: false, reason: "Tenant scope absent in JWT", role: null, claimRevision: 0 };
-  }
+  const denied = validateGrantForAction(input, grant);
+  if (denied) return denied;
 
-  const minRev = input.minClaimRevision ?? 1;
-  if (grant.rev < minRev) {
-    return {
-      authorized: false,
-      reason: `Stale claim revision ${grant.rev} < required ${minRev}`,
-      role: grant.role,
-      claimRevision: grant.rev,
-    };
-  }
-
-  if (!hasPermissionBit(grant, input.requiredMaskBit)) {
-    return {
-      authorized: false,
-      reason: `Role '${grant.role}' lacks permission bit ${input.requiredMaskBit}`,
-      role: grant.role,
-      claimRevision: grant.rev,
-    };
-  }
-
+  const validatedGrant = grant as TenantClaimGrant;
   return {
     authorized: true,
     reason: "Authorized via stateless Edge claim",
-    role: grant.role,
-    claimRevision: grant.rev,
+    role: validatedGrant.role,
+    claimRevision: validatedGrant.rev,
   };
 }

@@ -24,6 +24,8 @@ AS $$
   WHERE m.user_id = target_user_id;
 $$;
 
+REVOKE ALL ON FUNCTION app.build_user_tenant_claims(UUID) FROM PUBLIC;
+
 -- Forward synchronization: propagates application table mutations immediately to auth.users.raw_app_meta_data.
 CREATE OR REPLACE FUNCTION app.sync_membership_claims_to_auth()
 RETURNS TRIGGER
@@ -61,6 +63,8 @@ BEGIN
 END;
 $$;
 
+REVOKE ALL ON FUNCTION app.sync_membership_claims_to_auth() FROM PUBLIC;
+
 DROP TRIGGER IF EXISTS trg_sync_membership_claims_to_auth ON app.tenant_memberships;
 CREATE TRIGGER trg_sync_membership_claims_to_auth
   AFTER INSERT OR UPDATE OR DELETE ON app.tenant_memberships
@@ -76,20 +80,32 @@ SET search_path = app, auth, pg_temp
 AS $$
 DECLARE
   v_expected_tenants JSONB;
+  v_expected_rev BIGINT;
 BEGIN
   IF pg_trigger_depth() > 1 THEN
     RETURN NEW;
   END IF;
 
   SELECT app.build_user_tenant_claims(NEW.id) INTO v_expected_tenants;
-  IF (NEW.raw_app_meta_data -> 'tenants') IS DISTINCT FROM v_expected_tenants THEN
+  SELECT COALESCE(MAX(claims_rev), 0)
+    INTO v_expected_rev
+    FROM app.tenant_memberships
+    WHERE user_id = NEW.id;
+
+  IF (NEW.raw_app_meta_data -> 'tenants') IS DISTINCT FROM v_expected_tenants
+     OR COALESCE((NEW.raw_app_meta_data ->> 'claims_rev')::bigint, -1) <> v_expected_rev THEN
     NEW.raw_app_meta_data := COALESCE(NEW.raw_app_meta_data, '{}'::jsonb)
-      || jsonb_build_object('tenants', v_expected_tenants);
+      || jsonb_build_object(
+           'tenants', v_expected_tenants,
+           'claims_rev', v_expected_rev
+         );
   END IF;
 
   RETURN NEW;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION app.reconcile_auth_metadata_guard() FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS trg_reconcile_auth_metadata_guard ON auth.users;
 CREATE TRIGGER trg_reconcile_auth_metadata_guard
